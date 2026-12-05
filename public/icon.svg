@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="96" fill="#05070f"/>
+  <rect x="28" y="28" width="456" height="456" rx="76" fill="#13192e" stroke="#252c47" stroke-width="6"/>
+  <!-- Full Moon -->
+  <circle cx="356" cy="148" r="68" fill="#d9d3b5"/>
+  <circle cx="332" cy="130" r="14" fill="#bfb99c"/>
+  <circle cx="378" cy="170" r="9" fill="#bfb99c"/>
+  <!-- Water / Dock -->
+  <rect x="28" y="370" width="456" height="114" rx="0" fill="#12384f"/>
+  <rect x="130" y="348" width="354" height="22" fill="#7a5f4a"/>
+  <!-- Building -->
+  <rect x="64" y="218" width="116" height="152" fill="#8f877f"/>
+  <rect x="64" y="218" width="116" height="12" fill="#57514b"/>
+  <rect x="64" y="294" width="116" height="10" fill="#57514b"/>
+  <rect x="82" y="242" width="30" height="32" fill="#f2cf6b"/>
+  <rect x="134" y="240" width="46" height="54" fill="#25252d"/>
+  <rect x="82" y="318" width="30" height="32" fill="#f2cf6b"/>
+  <rect x="134" y="316" width="46" height="54" fill="#25252d"/>
+  <!-- Soldier on Roof -->
+  <rect x="116" y="176" width="24" height="30" fill="#4b6b3a"/>
+  <circle cx="128" cy="162" r="13" fill="#e8b894"/>
+  <rect x="113" y="144" width="30" height="13" fill="#34502c"/>
+  <rect x="134" y="178" width="44" height="10" fill="#0b0b0b"/>
+  <!-- Muzzle Flash & Bullet -->
+  <circle cx="188" cy="183" r="10" fill="#ffd54f"/>
+  <circle cx="242" cy="183" r="6" fill="#ffd54f"/>
+  <!-- Zombie Silhouette -->
+  <circle cx="354" cy="274" r="22" fill="#7d9b63"/>
+  <circle cx="344" cy="268" r="5" fill="#ff2a1a"/>
+  <circle cx="360" cy="266" r="4" fill="#ff2a1a"/>
+  <polygon points="342,296 376,292 384,348 338,348" fill="#4a3b44"/>
+  <path d="M342 302 L302 294" stroke="#7d9b63" stroke-width="10" stroke-linecap="round"/>
+  <!-- Crosshair Accent -->
+  <circle cx="352" cy="276" r="54" fill="none" stroke="#ff5252" stroke-width="6" stroke-dasharray="22 14"/>
+</svg>

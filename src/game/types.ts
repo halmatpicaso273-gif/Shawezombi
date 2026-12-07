@@ -2,7 +2,18 @@ export type ZombieKind = 'n' | 'f' | 'j' | 's' | 't' | 'B';
 
 export type Difficulty = 'easy' | 'normal' | 'hard';
 
+export type WeaponId = 'pistol' | 'shotgun' | 'ak47';
+
 export type UpgradeKey = 'dm' | 'rp' | 'mg' | 'rl' | 'fl';
+
+export interface WeaponState {
+  unlocked: boolean;
+  dm: number;
+  rp: number;
+  mg: number;
+  rl: number;
+  ammo: number;
+}
 
 export interface Zombie {
   k: ZombieKind;
@@ -23,6 +34,7 @@ export interface Bullet {
   y: number;
   vx: number;
   vy: number;
+  dmg: number;
   dead?: boolean;
   back?: boolean;
 }
@@ -51,14 +63,13 @@ export interface GameState {
   left: number;
   boss: boolean;
   brk: number;
-  dm: number;
-  rp: number;
-  mg: number;
-  rl: number;
+  weapon: WeaponId;
+  weapons: Record<WeaponId, WeaponState>;
   f: number[];
   hp: number;
-  ammo: number;
   load: number;
+  elecTime: number;
+  elecKills: number;
   z: Zombie[];
   b: Bullet[];
   e: EnemyProjectile[];
@@ -72,6 +83,8 @@ export interface GameState {
   t: number;
   msg: number;
   note: string;
+  quote: string;
+  quoteTime: number;
   gr: number;
 }
 
@@ -91,6 +104,14 @@ export interface HudSnapshot {
   pts: number;
   kills: number;
   w: number;
+  weapon: WeaponId;
+  weapons: Record<WeaponId, WeaponState>;
+  shotgunCost: number;
+  ak47Cost: number;
+  elecCost: number;
+  elecActive: boolean;
+  elecTimeLeft: number;
+  elecKillsLeft: number;
   dm: number;
   rp: number;
   mgSize: number;
@@ -107,5 +128,13 @@ export interface HudSnapshot {
   mgMaxed: boolean;
   rlMaxed: boolean;
   flMaxed: boolean;
+  remaining: number;
+  ammo: number;
+  loading: boolean;
+  brk: number;
+  boss: boolean;
+  hp: number;
+  note: string;
+  overReason: string;
   over: boolean;
 }

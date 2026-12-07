@@ -1,3 +1,4 @@
+import { drawSoldierCharacter, drawZombieCharacter } from './characters';
 import {
   spawnFloatingText,
   spawnMuzzleShot,
@@ -14,12 +15,13 @@ import type {
   GameState,
   HudSnapshot,
   UpgradeKey,
-  Zombie,
+  WeaponId,
+  WeaponState,
   ZombieKind,
 } from './types';
 
 export const CANVAS_WIDTH = 360;
-export const CANVAS_HEIGHT = 480;
+export const CANVAS_HEIGHT = 336;
 export const GROUND_Y = 270;
 
 export const DIFFICULTY_CONFIG: Record<
@@ -42,14 +44,25 @@ const MAX_LEVELS: Partial<Record<UpgradeKey, number>> = {
   rl: 7,
 };
 
-const ZOMBIE_COLORS: Record<ZombieKind, [string, string]> = {
-  n: ['#7d9b63', '#4a3b44'],
-  f: ['#8fa3a8', '#2f3b52'],
-  j: ['#c6c85a', '#3f5a32'],
-  t: ['#e08a4a', '#6e1f12'],
-  s: ['#6f9487', '#454b55'],
-  B: ['#8a6fa8', '#5a1f24'],
+export const WEAPON_CONFIG: Record<
+  WeaponId,
+  {
+    unlockCost: number;
+    baseMag: number;
+    magStep: number;
+    baseReload: number;
+    reloadStep: number;
+    minReload: number;
+  }
+> = {
+  pistol: { unlockCost: 0, baseMag: 10, magStep: 5, baseReload: 2.5, reloadStep: 0.3, minReload: 0.7 },
+  shotgun: { unlockCost: 25, magStep: 2, baseMag: 6, baseReload: 2.8, reloadStep: 0.3, minReload: 0.8 },
+  ak47: { unlockCost: 55, baseMag: 25, magStep: 8, baseReload: 2.6, reloadStep: 0.28, minReload: 0.75 },
 };
+
+export const ELEC_DURATION = 5;
+export const ELEC_MAX_KILLS = 10;
+export const ELEC_BASE_COST = 15;
 
 // Precomputed deterministic starfield (no per-frame allocation)
 const STARS = Array.from({ length: 34 }, (_, i) => ({
@@ -61,20 +74,30 @@ const STARS = Array.from({ length: 34 }, (_, i) => ({
   tint: i % 6 === 0 ? '#cfe4ff' : i % 7 === 0 ? '#ffe7ba' : '#ffffff',
 }));
 
-// Precomputed parallax city towers
-const FAR_BUILDINGS = Array.from({ length: 11 }, (_, i) => ({
-  x: 78 + i * 28,
-  w: 22 + (i % 3) * 4,
-  h: 46 + ((i * 41) % 72),
-  antenna: i % 3 === 0,
-}));
+// Precomputed parallax city towers matching deep night skyline
+const FAR_BUILDINGS = [
+  { x: 52, w: 28, h: 128, spire: true },
+  { x: 86, w: 24, h: 74, spire: false },
+  { x: 114, w: 30, h: 110, spire: false },
+  { x: 148, w: 26, h: 66, spire: false },
+  { x: 178, w: 32, h: 98, spire: false },
+  { x: 214, w: 24, h: 108, spire: true },
+  { x: 242, w: 30, h: 78, spire: false },
+  { x: 276, w: 28, h: 116, spire: false },
+  { x: 308, w: 32, h: 96, spire: false },
+  { x: 342, w: 28, h: 122, spire: false },
+];
 
-const MID_BUILDINGS = Array.from({ length: 8 }, (_, i) => ({
-  x: 95 + i * 34,
-  w: 28,
-  h: 40 + ((i * 37) % 70),
-  litMask: (i * 5 + 3) % 7,
-}));
+const MID_BUILDINGS = [
+  { x: 96, w: 26, h: 78, litMask: 1 },
+  { x: 126, w: 32, h: 96, litMask: 3 },
+  { x: 162, w: 28, h: 64, litMask: 2 },
+  { x: 194, w: 30, h: 88, litMask: 5 },
+  { x: 228, w: 26, h: 58, litMask: 4 },
+  { x: 258, w: 32, h: 80, litMask: 6 },
+  { x: 294, w: 30, h: 102, litMask: 2 },
+  { x: 328, w: 32, h: 86, litMask: 1 },
+];
 
 // Cached static night sky + moon glow + moon offscreen buffer for 60 FPS on low-end phones
 let cachedBackdrop: HTMLCanvasElement | null = null;
@@ -91,57 +114,101 @@ function getBackdropCanvas(dpr: number): HTMLCanvasElement {
   if (octx) {
     octx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-    // Rich night sky gradient
+    // Seamless deep navy night sky matching the top header bottom edge
     const sky = octx.createLinearGradient(0, 0, 0, GROUND_Y + 35);
-    sky.addColorStop(0, '#070b18');
-    sky.addColorStop(0.5, '#121a33');
-    sky.addColorStop(1, '#202a49');
+    sky.addColorStop(0, '#091532');
+    sky.addColorStop(0.38, '#0f2049');
+    sky.addColorStop(0.78, '#172e62');
+    sky.addColorStop(1, '#1e386f');
     octx.fillStyle = sky;
     octx.fillRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
 
-    // Soft horizon mist glow
-    const mist = octx.createLinearGradient(0, GROUND_Y - 55, 0, GROUND_Y + 35);
-    mist.addColorStop(0, 'rgba(110, 145, 195, 0)');
-    mist.addColorStop(0.7, 'rgba(110, 145, 195, 0.09)');
-    mist.addColorStop(1, 'rgba(80, 120, 165, 0.14)');
-    octx.fillStyle = mist;
-    octx.fillRect(0, GROUND_Y - 55, CANVAS_WIDTH, 90);
+    // Soft atmospheric night clouds
+    octx.fillStyle = 'rgba(10, 21, 50, 0.55)';
+    octx.beginPath();
+    octx.ellipse(75, 42, 72, 16, -0.05, 0, Math.PI * 2);
+    octx.ellipse(215, 28, 86, 18, 0.04, 0, Math.PI * 2);
+    octx.ellipse(150, 88, 92, 14, 0, 0, Math.PI * 2);
+    octx.fill();
 
-    // Moon outer atmospheric glow
-    const glow = octx.createRadialGradient(320, 100, 14, 320, 100, 82);
-    glow.addColorStop(0, 'rgba(235, 228, 185, 0.34)');
-    glow.addColorStop(0.35, 'rgba(185, 200, 235, 0.14)');
-    glow.addColorStop(1, 'rgba(27, 33, 56, 0)');
+    // Subtle atmospheric moonlight beam across rooftop & bridge
+    const beam = octx.createLinearGradient(320, 30, 75, GROUND_Y + 20);
+    beam.addColorStop(0, 'rgba(195, 222, 255, 0.13)');
+    beam.addColorStop(0.55, 'rgba(135, 175, 235, 0.06)');
+    beam.addColorStop(1, 'rgba(40, 65, 110, 0)');
+    octx.fillStyle = beam;
+    octx.beginPath();
+    octx.moveTo(265, 0);
+    octx.lineTo(360, 0);
+    octx.lineTo(360, 155);
+    octx.lineTo(95, GROUND_Y + 20);
+    octx.lineTo(25, GROUND_Y + 20);
+    octx.closePath();
+    octx.fill();
+
+    // Soft horizon mist glow
+    const mist = octx.createLinearGradient(0, GROUND_Y - 68, 0, GROUND_Y + 35);
+    mist.addColorStop(0, 'rgba(110, 150, 210, 0)');
+    mist.addColorStop(0.65, 'rgba(110, 155, 215, 0.13)');
+    mist.addColorStop(1, 'rgba(70, 120, 180, 0.18)');
+    octx.fillStyle = mist;
+    octx.fillRect(0, GROUND_Y - 68, CANVAS_WIDTH, 103);
+
+    // Moon outer atmospheric halo
+    const mx = 306;
+    const my = 54;
+    const glow = octx.createRadialGradient(mx, my, 16, mx, my, 96);
+    glow.addColorStop(0, 'rgba(255, 251, 225, 0.5)');
+    glow.addColorStop(0.28, 'rgba(205, 225, 255, 0.2)');
+    glow.addColorStop(1, 'rgba(20, 32, 66, 0)');
     octx.fillStyle = glow;
     octx.beginPath();
-    octx.arc(320, 100, 82, 0, Math.PI * 2);
+    octx.arc(mx, my, 96, 0, Math.PI * 2);
     octx.fill();
 
-    // Moon body with subtle spherical shading
-    const moonGrad = octx.createRadialGradient(314, 94, 4, 320, 100, 20);
-    moonGrad.addColorStop(0, '#f4efda');
-    moonGrad.addColorStop(0.7, '#d9d3b5');
-    moonGrad.addColorStop(1, '#b5ae8e');
+    // Bright detailed full moon
+    const moonGrad = octx.createRadialGradient(mx - 6, my - 6, 4, mx, my, 25);
+    moonGrad.addColorStop(0, '#ffffff');
+    moonGrad.addColorStop(0.55, '#eef1e6');
+    moonGrad.addColorStop(1, '#c5cbd4');
     octx.fillStyle = moonGrad;
     octx.beginPath();
-    octx.arc(320, 100, 18, 0, Math.PI * 2);
+    octx.arc(mx, my, 24, 0, Math.PI * 2);
     octx.fill();
 
-    // Craters
-    octx.fillStyle = 'rgba(155, 148, 120, 0.65)';
+    // Subtle moon craters
+    octx.fillStyle = 'rgba(155, 164, 180, 0.42)';
     octx.beginPath();
-    octx.arc(313, 95, 4, 0, Math.PI * 2);
+    octx.arc(mx - 8, my - 5, 5.2, 0, Math.PI * 2);
     octx.fill();
     octx.beginPath();
-    octx.arc(326, 104, 2.8, 0, Math.PI * 2);
+    octx.arc(mx + 7, my + 5, 4.1, 0, Math.PI * 2);
     octx.fill();
     octx.beginPath();
-    octx.arc(318, 109, 2.1, 0, Math.PI * 2);
+    octx.arc(mx - 2, my + 10, 3.0, 0, Math.PI * 2);
+    octx.fill();
+
+    // Wispy night cloud curling across moon's bottom edge
+    octx.fillStyle = 'rgba(13, 27, 62, 0.72)';
+    octx.beginPath();
+    octx.ellipse(mx + 14, my + 20, 28, 7, -0.1, 0, Math.PI * 2);
+    octx.ellipse(mx - 12, my + 24, 22, 5.5, 0.08, 0, Math.PI * 2);
     octx.fill();
   }
   cachedBackdrop = off;
   cachedBackdropDpr = dpr;
   return off;
+}
+
+function createWeaponState(id: WeaponId, unlocked: boolean): WeaponState {
+  return {
+    unlocked,
+    dm: 1,
+    rp: 1,
+    mg: 1,
+    rl: 1,
+    ammo: WEAPON_CONFIG[id].baseMag,
+  };
 }
 
 export function createInitialState(difficulty: Difficulty = 'normal'): GameState {
@@ -153,14 +220,17 @@ export function createInitialState(difficulty: Difficulty = 'normal'): GameState
     left: getWaveZombieCount(1, difficulty),
     boss: false,
     brk: 3,
-    dm: 1,
-    rp: 1,
-    mg: 1,
-    rl: 1,
+    weapon: 'pistol',
+    weapons: {
+      pistol: createWeaponState('pistol', true),
+      shotgun: createWeaponState('shotgun', false),
+      ak47: createWeaponState('ak47', false),
+    },
     f: [100],
     hp: 100,
-    ammo: 10,
     load: 0,
+    elecTime: 0,
+    elecKills: 0,
     z: [],
     b: [],
     e: [],
@@ -174,12 +244,33 @@ export function createInitialState(difficulty: Difficulty = 'normal'): GameState
     t: 0,
     msg: 0,
     note: '',
+    quote: '',
+    quoteTime: 0,
     gr: 1.5,
   };
 }
 
+function activeWeapon(S: GameState): WeaponState {
+  return S.weapons[S.weapon];
+}
+
+export function getWeaponUnlockCost(S: GameState, id: WeaponId): number {
+  const base = WEAPON_CONFIG[id].unlockCost;
+  if (base === 0) return 0;
+  return Math.max(1, Math.round(base * DIFFICULTY_CONFIG[S.diff].cost));
+}
+
+export function getElectricityCost(S: GameState): number {
+  return Math.max(1, Math.round(ELEC_BASE_COST * DIFFICULTY_CONFIG[S.diff].cost));
+}
+
+export function isElectricityActive(S: GameState): boolean {
+  return S.elecTime > 0 && S.elecKills < ELEC_MAX_KILLS;
+}
+
 export function getUpgradeCost(S: GameState, key: UpgradeKey): number {
-  const base = 8 * (key === 'fl' ? Math.max(1, S.f.length) : S[key]);
+  const level = key === 'fl' ? Math.max(1, S.f.length) : activeWeapon(S)[key];
+  const base = 8 * level;
   return Math.max(1, Math.round(base * DIFFICULTY_CONFIG[S.diff].cost));
 }
 
@@ -188,12 +279,14 @@ export function getGrenadeCost(S: GameState): number {
   return Math.max(1, Math.round(base * DIFFICULTY_CONFIG[S.diff].cost));
 }
 
-export function getMagSize(S: GameState): number {
-  return 10 + (S.mg - 1) * 5;
+export function getMagSize(S: GameState, id: WeaponId = S.weapon): number {
+  const cfg = WEAPON_CONFIG[id];
+  return cfg.baseMag + (S.weapons[id].mg - 1) * cfg.magStep;
 }
 
-export function getReloadTime(S: GameState): number {
-  return Math.max(0.7, 2.5 - (S.rl - 1) * 0.3);
+export function getReloadTime(S: GameState, id: WeaponId = S.weapon): number {
+  const cfg = WEAPON_CONFIG[id];
+  return Math.max(cfg.minReload, cfg.baseReload - (S.weapons[id].rl - 1) * cfg.reloadStep);
 }
 
 export function isUpgradeMaxed(S: GameState, key: UpgradeKey): boolean {
@@ -201,7 +294,7 @@ export function isUpgradeMaxed(S: GameState, key: UpgradeKey): boolean {
     return !S.f.length || S.f.length >= 5;
   }
   const cap = MAX_LEVELS[key] ?? 99;
-  return S[key] >= cap;
+  return activeWeapon(S)[key] >= cap;
 }
 
 export function getSoldierHomeY(S: GameState): number {
@@ -213,12 +306,25 @@ export function getSoldierX(S: GameState): number {
 }
 
 export function getHudSnapshot(S: GameState): HudSnapshot {
+  const w = activeWeapon(S);
   return {
     pts: S.pts,
     kills: S.kills,
     w: S.w,
-    dm: S.dm,
-    rp: S.rp,
+    weapon: S.weapon,
+    weapons: {
+      pistol: { ...S.weapons.pistol },
+      shotgun: { ...S.weapons.shotgun },
+      ak47: { ...S.weapons.ak47 },
+    },
+    shotgunCost: getWeaponUnlockCost(S, 'shotgun'),
+    ak47Cost: getWeaponUnlockCost(S, 'ak47'),
+    elecCost: getElectricityCost(S),
+    elecActive: isElectricityActive(S),
+    elecTimeLeft: Math.ceil(Math.max(0, S.elecTime)),
+    elecKillsLeft: Math.max(0, ELEC_MAX_KILLS - S.elecKills),
+    dm: w.dm,
+    rp: w.rp,
     mgSize: getMagSize(S),
     rlTime: getReloadTime(S).toFixed(1),
     floors: S.f.length,
@@ -233,8 +339,50 @@ export function getHudSnapshot(S: GameState): HudSnapshot {
     mgMaxed: isUpgradeMaxed(S, 'mg'),
     rlMaxed: isUpgradeMaxed(S, 'rl'),
     flMaxed: isUpgradeMaxed(S, 'fl'),
+    remaining: S.left + S.z.length + (S.boss ? 1 : 0),
+    ammo: w.ammo,
+    loading: S.load > 0,
+    brk: S.brk > 0 ? Math.ceil(S.brk) : 0,
+    boss: S.boss,
+    hp: Math.max(0, Math.round(S.hp)),
+    note: S.msg > 0 ? S.note : '',
+    overReason: S.over ? S.note : '',
     over: S.over,
   };
+}
+
+export function selectOrBuyWeapon(S: GameState, id: WeaponId): boolean {
+  const target = S.weapons[id];
+  if (target.unlocked) {
+    if (S.weapon === id) return false;
+    S.weapon = id;
+    S.load = 0;
+    S.q = 0;
+    S.cd = 0;
+    snd.ready();
+    return true;
+  }
+  const cost = getWeaponUnlockCost(S, id);
+  if (S.pts < cost) return false;
+  S.pts -= cost;
+  target.unlocked = true;
+  S.weapon = id;
+  S.load = 0;
+  S.q = 0;
+  S.cd = 0;
+  snd.buy();
+  return true;
+}
+
+export function buyElectricity(S: GameState): boolean {
+  if (isElectricityActive(S)) return false;
+  const cost = getElectricityCost(S);
+  if (S.pts < cost) return false;
+  S.pts -= cost;
+  S.elecTime = ELEC_DURATION;
+  S.elecKills = 0;
+  snd.zap();
+  return true;
 }
 
 export function buyUpgrade(S: GameState, key: UpgradeKey): boolean {
@@ -246,9 +394,10 @@ export function buyUpgrade(S: GameState, key: UpgradeKey): boolean {
   if (key === 'fl') {
     S.f.push(100);
   } else {
-    S[key]++;
+    const w = activeWeapon(S);
+    w[key]++;
     if (key === 'mg') {
-      S.ammo += 5;
+      w.ammo += WEAPON_CONFIG[S.weapon].magStep;
     }
   }
   snd.buy();
@@ -285,7 +434,8 @@ export function throwGrenade(S: GameState): boolean {
 }
 
 export function triggerReload(S: GameState): boolean {
-  if (!S.load && S.ammo < getMagSize(S)) {
+  const w = activeWeapon(S);
+  if (!S.load && w.ammo < getMagSize(S)) {
     S.load = getReloadTime(S);
     S.q = 0;
     snd.reload();
@@ -312,7 +462,7 @@ function spawnZombie(S: GameState, kind: ZombieKind): void {
   let scale = 1;
 
   if (kind === 'B') {
-    hp = wave * (9 + S.rp * 2);
+    hp = wave * (9 + activeWeapon(S).rp * 2);
     speed = 14 + wave * 0.6;
     scale = 1.8;
   } else if (kind === 'f') {
@@ -345,6 +495,7 @@ function spawnZombie(S: GameState, kind: ZombieKind): void {
 export interface StepCallbacks {
   onHudChange: () => void;
   onRecordWave: () => void;
+  onWaveEnd: () => string;
   onGameOver: (reason: string) => void;
 }
 
@@ -356,8 +507,19 @@ export function stepGame(
   fx: VisualFX,
   callbacks: StepCallbacks,
 ): void {
+  const curW0 = activeWeapon(S);
+  const prevAmmo = curW0.ammo;
+  const prevLoading = S.load > 0;
+  const prevBrkSec = S.brk > 0 ? Math.ceil(S.brk) : 0;
+  const prevRemaining = S.left + S.z.length + (S.boss ? 1 : 0);
+  const prevHp = Math.round(S.hp);
+  const prevNoteVisible = S.msg > 0;
+
   S.t += dt;
   S.msg -= dt;
+  if (S.quoteTime > 0) {
+    S.quoteTime = Math.max(0, S.quoteTime - dt);
+  }
 
   const homeY = getSoldierHomeY(S);
   if (S.sy < homeY) {
@@ -403,6 +565,11 @@ export function stepGame(
       S.boss = S.w % 5 === 0;
       S.brk = 4;
       S.hp = Math.min(100, S.hp + 25);
+      const spokenQuote = callbacks.onWaveEnd();
+      if (spokenQuote) {
+        S.quote = spokenQuote;
+        S.quoteTime = 3.8;
+      }
       snd.wave();
       callbacks.onRecordWave();
       callbacks.onHudChange();
@@ -415,31 +582,70 @@ export function stepGame(
     if (S.z.length) snd.growl();
   }
 
+  const curWeapon = activeWeapon(S);
+
   if (S.load > 0) {
     S.load -= dt;
     if (S.load <= 0) {
       S.load = 0;
-      S.ammo = getMagSize(S);
+      curWeapon.ammo = getMagSize(S);
       snd.ready();
     }
   }
 
-  if (!S.ammo && !S.load) {
+  if (!curWeapon.ammo && !S.load) {
     triggerReload(S);
   }
 
   S.cd -= dt;
-  if (aim && S.cd <= 0 && !S.load && S.ammo > 0) {
-    S.cd = 0.45;
-    S.q = S.rp;
-    S.qt = 0;
+  if (aim && S.cd <= 0 && !S.load && curWeapon.ammo > 0) {
+    if (S.weapon === 'pistol') {
+      S.cd = 0.45;
+      S.q = curWeapon.rp;
+      S.qt = 0;
+    } else if (S.weapon === 'shotgun') {
+      S.cd = Math.max(0.38, 0.68 - (curWeapon.rp - 1) * 0.075);
+      curWeapon.ammo--;
+      snd.shotgun();
+      const muzzleX = soldierX + Math.cos(angRef.current) * 26;
+      const muzzleY = soldierY + Math.sin(angRef.current) * 26;
+      const spreads = [-0.16, -0.08, 0, 0.08, 0.16];
+      for (const offset of spreads) {
+        const a = angRef.current + offset;
+        S.b.push({
+          x: muzzleX,
+          y: muzzleY,
+          vx: Math.cos(a) * 520,
+          vy: Math.sin(a) * 520,
+          dmg: curWeapon.dm,
+        });
+      }
+      spawnMuzzleShot(fx, muzzleX, muzzleY, angRef.current, soldierX, soldierY);
+    } else {
+      // AK-47 rapid automatic fire
+      S.cd = Math.max(0.075, 0.15 - (curWeapon.rp - 1) * 0.018);
+      curWeapon.ammo--;
+      snd.ak47();
+      const muzzleX = soldierX + Math.cos(angRef.current) * 27;
+      const muzzleY = soldierY + Math.sin(angRef.current) * 27;
+      const jitter = (Math.random() - 0.5) * 0.03;
+      const a = angRef.current + jitter;
+      S.b.push({
+        x: muzzleX,
+        y: muzzleY,
+        vx: Math.cos(a) * 650,
+        vy: Math.sin(a) * 650,
+        dmg: curWeapon.dm * 1.25,
+      });
+      spawnMuzzleShot(fx, muzzleX, muzzleY, angRef.current, soldierX, soldierY);
+    }
   }
 
   S.qt -= dt;
-  if (S.q > 0 && S.qt <= 0 && !S.load && S.ammo > 0) {
+  if (S.weapon === 'pistol' && S.q > 0 && S.qt <= 0 && !S.load && curWeapon.ammo > 0) {
     S.q--;
     S.qt = 0.07;
-    S.ammo--;
+    curWeapon.ammo--;
     snd.shot();
     const muzzleX = soldierX + Math.cos(angRef.current) * 22;
     const muzzleY = soldierY + Math.sin(angRef.current) * 22;
@@ -448,6 +654,7 @@ export function stepGame(
       y: muzzleY,
       vx: Math.cos(angRef.current) * 560,
       vy: Math.sin(angRef.current) * 560,
+      dmg: curWeapon.dm,
     });
     spawnMuzzleShot(fx, muzzleX, muzzleY, angRef.current, soldierX, soldierY);
   }
@@ -486,7 +693,7 @@ export function stepGame(
                 spawnParticles(fx, b.x, b.y, 6, '#ffe082', 55, 145, 1.1, 2.3, 0.14, 0.28, 220, -Math.PI * 0.7, Math.PI * 0.9);
               } else {
                 const isHeadshot = b.y <= z.y - 34 * z.s;
-                z.hp -= S.dm;
+                z.hp -= b.dmg;
                 b.dead = true;
                 if (z.hp <= 0) {
                   const basePts = z.k === 'B' ? 15 : z.k === 'n' ? 1 : 2;
@@ -562,7 +769,7 @@ export function stepGame(
       const blastX = g.x;
       const blastY = GROUND_Y - 6;
       const blastRadius = 78;
-      const blastDmg = 8 + S.w * 3 + S.dm * 2;
+      const blastDmg = 8 + S.w * 3 + curWeapon.dm * 2;
       snd.bang();
       triggerShake(fx, 6);
       spawnShockwave(fx, blastX, blastY, blastRadius);
@@ -604,6 +811,43 @@ export function stepGame(
     }
   }
   S.g = S.g.filter((g) => !g.dead);
+
+  // Electricity barrier at base of building (lasts 5s or up to 10 zombie kills)
+  if (isElectricityActive(S)) {
+    const prevSec = Math.ceil(S.elecTime);
+    S.elecTime = Math.max(0, S.elecTime - dt);
+    if (Math.ceil(S.elecTime) !== prevSec || S.elecTime === 0) {
+      hudDirty = true;
+    }
+    const elecDps = 16 + S.w * 4.5;
+    for (const z of S.z) {
+      if (z.hp > 0 && S.elecKills < ELEC_MAX_KILLS && z.x <= 128 && z.y >= GROUND_Y - 62) {
+        if (z.sh > 0 && Math.random() < dt * 4) {
+          z.sh = 0;
+        }
+        z.hp -= elecDps * dt;
+        if (Math.random() < dt * 10) {
+          spawnParticles(fx, z.x - 4, z.y - 24 * z.s, 2, '#40c4ff', 35, 95, 1.2, 2.4, 0.12, 0.22, 40);
+        }
+        if (z.hp <= 0) {
+          S.kills++;
+          S.elecKills++;
+          const basePts = z.k === 'B' ? 15 : z.k === 'n' ? 1 : 2;
+          S.pts += basePts;
+          snd.zap();
+          snd.die();
+          hudDirty = true;
+          spawnParticles(fx, z.x - 4, z.y - 24 * z.s, 10, '#40c4ff', 40, 140, 1.5, 3, 0.16, 0.34, 80);
+          spawnParticles(fx, z.x - 4, z.y - 24 * z.s, 5, '#e0f7fa', 50, 150, 1, 2.2, 0.12, 0.26, 40);
+          if (S.elecKills >= ELEC_MAX_KILLS) {
+            S.elecTime = 0;
+            break;
+          }
+        }
+      }
+    }
+  }
+
   S.z = S.z.filter((z) => z.hp > 0);
 
   // Zombies movement & attacks
@@ -691,7 +935,21 @@ export function stepGame(
 
   stepVisualFX(fx, dt, GROUND_Y);
 
-  if (hudDirty) {
+  const curW1 = activeWeapon(S);
+  const nextBrkSec = S.brk > 0 ? Math.ceil(S.brk) : 0;
+  const nextRemaining = S.left + S.z.length + (S.boss ? 1 : 0);
+  const nextHp = Math.round(S.hp);
+  const nextNoteVisible = S.msg > 0;
+
+  if (
+    hudDirty ||
+    curW1.ammo !== prevAmmo ||
+    (S.load > 0) !== prevLoading ||
+    nextBrkSec !== prevBrkSec ||
+    nextRemaining !== prevRemaining ||
+    nextHp !== prevHp ||
+    nextNoteVisible !== prevNoteVisible
+  ) {
     callbacks.onHudChange();
   }
 }
@@ -744,207 +1002,210 @@ function drawText(
   ctx.fillText(str, x, y);
 }
 
-function drawZombie(ctx: CanvasRenderingContext2D, S: GameState, z: Zombie): void {
-  const rate = z.k === 'B' ? 4 : z.k === 'j' ? 5.5 : 7;
-  const phase = S.t * rate + z.o;
-  const walk = Math.sin(phase) * 5;
-  const bob = Math.abs(Math.cos(phase)) * (z.k === 'f' ? 0 : 1.6);
-  const lean = z.k === 'f' ? -0.14 : Math.sin(phase * 0.5) * 0.04;
-  const a = z.x;
-  const y = z.y;
-  const [sk, cl] = ZOMBIE_COLORS[z.k];
+function drawSoldierSpeechBubble(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  soldierX: number,
+  soldierY: number,
+  floors: number,
+  quoteTime: number,
+): void {
+  if (!text || quoteTime <= 0) return;
+
+  const fadeIn = Math.min(1, (3.8 - quoteTime) / 0.16);
+  const fadeOut = Math.min(1, quoteTime / 0.4);
+  const alpha = Math.max(0, Math.min(fadeIn, fadeOut));
+  if (alpha <= 0.01) return;
 
   ctx.save();
-  ctx.translate(a, y);
-  ctx.scale(z.s, z.s);
-  if (z.k === 'j') {
-    const airHeight = Math.max(0, GROUND_Y - y);
-    const stretch = 1 + Math.min(0.12, airHeight / 750);
-    ctx.scale(1 / Math.sqrt(stretch), stretch);
-  }
-  ctx.rotate(lean);
-  ctx.translate(-a, -y);
+  ctx.globalAlpha = alpha;
+  ctx.font = '700 12px Vazirmatn, Tahoma, sans-serif';
+  ctx.direction = 'rtl';
+  ctx.textAlign = 'center';
 
-  // Subtle fire aura around fire-thrower (no shadowBlur for 60 FPS)
-  if (z.k === 't') {
-    const pulse = 0.85 + Math.sin(S.t * 14 + z.o) * 0.15;
-    ctx.fillStyle = 'rgba(255, 110, 20, 0.18)';
-    ctx.beginPath();
-    ctx.arc(a - 14, y - 42, 24 * pulse, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = 'rgba(255, 185, 60, 0.2)';
-    ctx.beginPath();
-    ctx.arc(a - 25, y - 34, 14 * pulse, 0, Math.PI * 2);
-    ctx.fill();
-  }
+  const textW = ctx.measureText(text).width;
+  const padX = 11;
+  const boxW = Math.min(220, Math.max(76, textW + padX * 2));
+  const boxH = 28;
+  const r = 8;
 
-  // Boss dark crimson/purple menace aura
-  if (z.k === 'B') {
-    const bp = 0.9 + Math.sin(S.t * 5 + z.o) * 0.1;
-    ctx.fillStyle = 'rgba(180, 50, 120, 0.14)';
-    ctx.beginPath();
-    ctx.arc(a - 4, y - 30, 30 * bp, 0, Math.PI * 2);
-    ctx.fill();
+  let boxX: number;
+  let boxY: number;
+  const sideMode = floors >= 2;
+
+  if (!sideMode) {
+    // Ground or 1st floor: place cleanly above soldier
+    boxX = Math.max(8, Math.min(CANVAS_WIDTH - boxW - 8, soldierX + 20 - boxW / 2));
+    boxY = Math.max(12, soldierY - 72);
+  } else {
+    // 2+ floors: place cleanly to the right of the soldier
+    boxX = Math.min(CANVAS_WIDTH - boxW - 8, soldierX + 22);
+    boxY = Math.max(12, Math.min(GROUND_Y - boxH - 18, soldierY - 26));
   }
 
-  // Winged zombie articulated bat wings
-  if (z.k === 'f') {
-    const flap = Math.sin(S.t * 14 + z.o) * 16;
-    const flap2 = Math.cos(S.t * 14 + z.o) * 5;
-    fillPoly(
-      ctx,
-      [
-        a,
-        y - 30,
-        a + 20,
-        y - 44 - flap * 0.55,
-        a + 35,
-        y - 53 - flap,
-        a + 29,
-        y - 35 - flap * 0.5,
-        a + 41,
-        y - 30 - flap * 0.45 + flap2,
-        a + 22,
-        y - 25,
-        a + 26,
-        y - 16,
-        a,
-        y - 22,
-      ],
-      '#7b4f8f',
-    );
-    strokePath(ctx, [a, y - 30, a + 20, y - 44 - flap * 0.55, a + 35, y - 53 - flap], 2, '#c9a0dc');
-    strokePath(ctx, [a + 18, y - 34 - flap * 0.3, a + 36, y - 31 - flap * 0.45], 1.2, '#a77cc0');
+  ctx.fillStyle = 'rgba(11, 16, 32, 0.94)';
+  ctx.strokeStyle = '#ffd740';
+  ctx.lineWidth = 1.8;
+
+  // Rounded rectangle
+  ctx.beginPath();
+  ctx.moveTo(boxX + r, boxY);
+  ctx.lineTo(boxX + boxW - r, boxY);
+  ctx.quadraticCurveTo(boxX + boxW, boxY, boxX + boxW, boxY + r);
+  ctx.lineTo(boxX + boxW, boxY + boxH - r);
+  ctx.quadraticCurveTo(boxX + boxW, boxY + boxH, boxX + boxW - r, boxY + boxH);
+  ctx.lineTo(boxX + r, boxY + boxH);
+  ctx.quadraticCurveTo(boxX, boxY + boxH, boxX, boxY + boxH - r);
+  ctx.lineTo(boxX, boxY + r);
+  ctx.quadraticCurveTo(boxX, boxY, boxX + r, boxY);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Speech tail pointing toward soldier
+  ctx.beginPath();
+  if (!sideMode) {
+    const tailX = Math.max(boxX + 12, Math.min(boxX + boxW - 14, soldierX + 2));
+    ctx.moveTo(tailX - 5, boxY + boxH - 0.5);
+    ctx.lineTo(soldierX + 2, soldierY - 34);
+    ctx.lineTo(tailX + 5, boxY + boxH - 0.5);
+  } else {
+    const tailY = Math.max(boxY + 8, Math.min(boxY + boxH - 8, soldierY - 12));
+    ctx.moveTo(boxX + 0.5, tailY - 4.5);
+    ctx.lineTo(soldierX + 11, soldierY - 12);
+    ctx.lineTo(boxX + 0.5, tailY + 4.5);
+  }
+  ctx.closePath();
+  ctx.fillStyle = 'rgba(11, 16, 32, 0.94)';
+  ctx.fill();
+  ctx.strokeStyle = '#ffd740';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  // Mask inner tail seam line cleanly
+  ctx.fillStyle = 'rgba(11, 16, 32, 0.94)';
+  if (!sideMode) {
+    const tailX = Math.max(boxX + 12, Math.min(boxX + boxW - 14, soldierX + 2));
+    ctx.fillRect(tailX - 4.5, boxY + boxH - 2, 9, 2.5);
+  } else {
+    const tailY = Math.max(boxY + 8, Math.min(boxY + boxH - 8, soldierY - 12));
+    ctx.fillRect(boxX - 0.5, tailY - 4, 2.5, 8);
   }
 
-  // Articulated legs
-  const legLift1 = Math.max(0, Math.sin(phase)) * 3;
-  const legLift2 = Math.max(0, -Math.sin(phase)) * 3;
-  strokePath(ctx, [a + 3, y - 18 - bob, a + walk * 0.6 + 2, y - 9 - legLift1, a + walk, y - legLift1 * 0.4], 5, '#2b2535');
-  strokePath(ctx, [a + 5, y - 18 - bob, a - walk * 0.6 + 7, y - 8 - legLift2, a - walk + 4, y - legLift2 * 0.4], 5, '#3e3552');
-
-  // Torso & tattered clothes
-  fillPoly(
-    ctx,
-    [
-      a - 12,
-      y - 35 - bob,
-      a + 6,
-      y - 38 - bob,
-      a + 12,
-      y - 16 - bob,
-      a + 6,
-      y - 20 - bob,
-      a + 2,
-      y - 13 - bob,
-      a - 2,
-      y - 19 - bob,
-      a - 7,
-      y - 15 - bob,
-    ],
-    cl,
-  );
-  // Subtle shoulder highlight
-  strokePath(ctx, [a - 11, y - 35 - bob, a + 5, y - 38 - bob], 1.5, 'rgba(255,255,255,0.12)');
-
-  // Exposed ribs
-  for (let i = 0; i < 3; i++) {
-    strokePath(ctx, [a - 6, y - 31 + i * 4 - bob, a + 2, y - 32 + i * 4 - bob], 1.5, '#d8d2b8');
-  }
-
-  // Boss glowing chest core
-  if (z.k === 'B') {
-    circle(ctx, a - 4, y - 26 - bob, 3.2, '#ff4081');
-  }
-
-  // Outstretched arms & claws
-  for (const k of [0, 6]) {
-    const hx = a - 24 + k / 2;
-    const hy = y - 30 + k + walk / 3 - bob;
-    strokePath(ctx, [a - 5, y - 33 + k / 2 - bob, a - 15, y - 26 + k - bob, hx, hy], z.k === 'B' ? 5 : 3.5, sk);
-    for (let i = -1; i < 2; i++) {
-      strokePath(ctx, [hx, hy, hx - 6, hy + i * 3 + 2], 1, '#e8e0c8');
-    }
-  }
-
-  // Head & wound
-  circle(ctx, a - 9, y - 43 - bob, 10, sk);
-  circle(ctx, a - 4, y - 48 - bob, 3, '#8b1a1a');
-
-  // Boss horns
-  if (z.k === 'B') {
-    strokePath(ctx, [a - 14, y - 51 - bob, a - 19, y - 62 - bob, a - 9, y - 53 - bob], 3, '#e8e0c8');
-    strokePath(ctx, [a - 5, y - 52 - bob, a + 3, y - 62 - bob, a + 1, y - 48 - bob], 3, '#e8e0c8');
-  }
-
-  // Fire-thrower flame crown & hand fireball
-  if (z.k === 't') {
-    const flicker = Math.sin(S.t * 18 + z.o) * 2.5;
-    fillPoly(
-      ctx,
-      [
-        a - 17,
-        y - 50 - bob,
-        a - 13,
-        y - 64 - flicker - bob,
-        a - 9,
-        y - 54 - bob,
-        a - 4,
-        y - 67 + flicker * 0.6 - bob,
-        a - 1,
-        y - 50 - bob,
-      ],
-      '#ff7b00',
-    );
-    fillPoly(
-      ctx,
-      [a - 14, y - 51 - bob, a - 11, y - 59 - flicker * 0.5 - bob, a - 7, y - 52 - bob, a - 4, y - 60 - bob, a - 2, y - 51 - bob],
-      '#ffe066',
-    );
-    const orbScale = z.cd < 0.6 ? 1.25 : 1;
-    circle(ctx, a - 25, y - 34 - bob, 6 * orbScale, '#ff5a00');
-    circle(ctx, a - 25, y - 34 - bob, 3 * orbScale, '#ffe066');
-  }
-
-  // Eyes with subtle crimson glow
-  circle(ctx, a - 14, y - 46 - bob, 3.6, 'rgba(255,40,20,0.28)');
-  circle(ctx, a - 14, y - 46 - bob, 3, '#1a0a0a');
-  circle(ctx, a - 7, y - 47 - bob, 2.5, '#1a0a0a');
-  circle(ctx, a - 14, y - 46 - bob, 1.7, '#ff2a1a');
-  circle(ctx, a - 7, y - 47 - bob, 1.3, '#ff2a1a');
-
-  // Jaw & teeth
-  rect(ctx, a - 17, y - 41 - bob, 11, 7, '#2a0508');
-  for (let i = 0; i < 4; i++) {
-    rect(ctx, a - 17 + i * 3, y - 41 - bob, 1.5, 3, '#eee6c0');
-    rect(ctx, a - 16 + i * 3, y - 36 - bob, 1.5, 2, '#eee6c0');
-  }
-
-  // Riot shield with bevel, rivets, and impact cracks
-  if (z.sh > 0) {
-    rect(ctx, a - 33, y - 56 - bob, 9, 50, '#96a2ae');
-    rect(ctx, a - 32, y - 55 - bob, 3, 48, '#cdd6df');
-    rect(ctx, a - 26, y - 56 - bob, 2, 50, '#5a6570');
-    for (let i = 0; i < 3; i++) {
-      circle(ctx, a - 28, y - 48 + i * 17 - bob, 1.5, '#37414a');
-    }
-    if (z.sh < 3) strokePath(ctx, [a - 33, y - 45 - bob, a - 27, y - 35 - bob, a - 31, y - 27 - bob], 1.5, '#222');
-    if (z.sh < 2) strokePath(ctx, [a - 24, y - 22 - bob, a - 31, y - 16 - bob, a - 26, y - 8 - bob], 1.5, '#222');
-  }
-
+  ctx.fillStyle = '#fff8e1';
+  ctx.fillText(text, boxX + boxW / 2, boxY + 18, boxW - 12);
   ctx.restore();
+}
 
-  // Zombie HP Bar
-  const barW = 24 * z.s;
-  rect(ctx, a - barW / 2, y - 69 * z.s, barW, 4, '#111');
-  rect(
-    ctx,
-    a - barW / 2,
-    y - 69 * z.s,
-    (barW * z.hp) / z.m,
-    4,
-    z.k === 'B' ? '#e040fb' : '#e24b4a',
-  );
+function drawKurdistanFlag(
+  ctx: CanvasRenderingContext2D,
+  S: GameState,
+): void {
+  if (!S.f.length) return;
+
+  const floors = S.f.length;
+  const topFloorY = GROUND_Y - 42 * floors;
+
+  // Mount cleanly on top of the last floor behind the soldier
+  const dir = -1;
+  const poleX = 52;
+  const poleH = floors >= 5 ? 32 : 36;
+  const poleTopY = topFloorY - poleH;
+  const flagW = 36;
+  const flagH = 21;
+  const bandH = flagH / 3;
+  const flagTopY = poleTopY + 2.5;
+
+  // Pole mount base & flagpole with metallic highlight + gold finial
+  rect(ctx, poleX - 3, topFloorY - 2, 6, 3, '#455a64');
+  rect(ctx, poleX - 1.2, poleTopY, 2.4, poleH, '#90a4ae');
+  rect(ctx, poleX - 0.5, poleTopY, 1, poleH, '#eceff1');
+  circle(ctx, poleX, poleTopY, 2.3, '#ffd740');
+  circle(ctx, poleX - 0.5, poleTopY - 0.5, 0.9, '#fff9c4');
+
+  const segments = 14;
+  const xs: number[] = [];
+  const ys: number[] = [];
+  for (let i = 0; i <= segments; i++) {
+    const u = i / segments;
+    const wave =
+      Math.sin(S.t * 3.1 - u * 4.0) * (2.7 * Math.pow(u, 1.15)) +
+      Math.sin(S.t * 1.7 - u * 2.1) * (0.85 * u);
+    const droop = 1.3 * u * u;
+    xs.push(poleX + dir * (u * flagW));
+    ys.push(flagTopY + wave + droop);
+  }
+
+  const drawBand = (yStartOffset: number, yEndOffset: number, color: string) => {
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.moveTo(xs[0], ys[0] + yStartOffset);
+    for (let i = 1; i <= segments; i++) {
+      ctx.lineTo(xs[i], ys[i] + yStartOffset);
+    }
+    for (let i = segments; i >= 0; i--) {
+      ctx.lineTo(xs[i], ys[i] + yEndOffset);
+    }
+    ctx.closePath();
+    ctx.fill();
+  };
+
+  // Authentic Kurdistan Flag bands: Red, White, Green
+  drawBand(0, bandH + 0.35, '#e52428');
+  drawBand(bandH, bandH * 2 + 0.35, '#f8fafc');
+  drawBand(bandH * 2, flagH, '#259143');
+
+  // Subtle cloth ripple shading across the waving folds
+  for (let i = 0; i < segments; i++) {
+    const slope = ys[i + 1] - ys[i];
+    if (Math.abs(slope) > 0.12) {
+      ctx.fillStyle = slope > 0 ? 'rgba(0, 0, 0, 0.11)' : 'rgba(255, 255, 255, 0.13)';
+      ctx.beginPath();
+      ctx.moveTo(xs[i], ys[i]);
+      ctx.lineTo(xs[i + 1], ys[i + 1]);
+      ctx.lineTo(xs[i + 1], ys[i + 1] + flagH);
+      ctx.lineTo(xs[i], ys[i] + flagH);
+      ctx.closePath();
+      ctx.fill();
+    }
+  }
+
+  // Soft outer border along waving flag edge for crisp night visibility
+  ctx.strokeStyle = 'rgba(15, 23, 42, 0.35)';
+  ctx.lineWidth = 0.7;
+  ctx.beginPath();
+  ctx.moveTo(xs[0], ys[0]);
+  for (let i = 1; i <= segments; i++) ctx.lineTo(xs[i], ys[i]);
+  for (let i = segments; i >= 0; i--) ctx.lineTo(xs[i], ys[i] + flagH);
+  ctx.closePath();
+  ctx.stroke();
+
+  // Golden 21-ray sun emblem centered on the white band
+  const midIdx = segments / 2;
+  const sunX = xs[midIdx];
+  const sunY = ys[midIdx] + flagH * 0.5;
+  const sunSlope = (ys[midIdx + 1] - ys[midIdx - 1]) / (xs[midIdx + 1] - xs[midIdx - 1]);
+  const rays = 21;
+  const outerR = floors >= 5 ? 5.4 : 6.1;
+  const innerR = floors >= 5 ? 2.7 : 3.0;
+
+  ctx.save();
+  ctx.translate(sunX, sunY);
+  ctx.rotate(Math.max(-0.22, Math.min(0.22, sunSlope * 0.6)));
+  ctx.fillStyle = '#febd11';
+  ctx.beginPath();
+  for (let i = 0; i < rays * 2; i++) {
+    const angle = (i * Math.PI) / rays - Math.PI / 2;
+    const rad = i % 2 === 0 ? outerR : innerR;
+    const px = Math.cos(angle) * rad;
+    const py = Math.sin(angle) * rad;
+    if (i === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
+  }
+  ctx.closePath();
+  ctx.fill();
+  circle(ctx, 0, 0, innerR * 1.02, '#fbbf24');
+  ctx.restore();
 }
 
 export function drawGame(
@@ -990,19 +1251,61 @@ export function drawGame(
     const b = FAR_BUILDINGS[i];
     const bx = b.x + farOffset;
     const by = GROUND_Y - b.h;
-    rect(ctx, bx, by, b.w, b.h, '#161e36');
-    if (b.antenna) {
-      rect(ctx, bx + b.w / 2 - 0.5, by - 9, 1, 9, '#2b3659');
-      if (i % 2 === 0) {
-        circle(ctx, bx + b.w / 2, by - 9, 1.1, Math.sin(S.t * 3 + i) > 0 ? '#ff5252' : '#4a1c1c');
+    rect(ctx, bx, by, b.w, b.h, '#121d3b');
+    rect(ctx, bx, by, b.w, 2, '#22335e');
+    // Subtle upper windows on tall towers
+    for (let wy = by + 7; wy < by + 34 && wy < GROUND_Y - 18; wy += 10) {
+      for (let wx = bx + 5; wx < bx + b.w - 6; wx += 8) {
+        if ((wx + wy + i) % 4 === 0) {
+          rect(ctx, wx, wy, 3.5, 4.5, '#eab308');
+        }
       }
     }
+    if (b.spire) {
+      rect(ctx, bx + b.w / 2 - 1, by - 14, 2, 14, '#24355e');
+      circle(ctx, bx + b.w / 2, by - 14, 1.4, Math.sin(S.t * 3.5 + i) > 0 ? '#ef4444' : '#7f1d1d');
+    }
   }
+
+  // Patrolling Military Helicopter + Volumetric Searchlight Beam
+  const hx = 248 + Math.sin(S.t * 0.55) * 18;
+  const hy = 72 + Math.cos(S.t * 1.1) * 3.5;
+  const sweep = Math.sin(S.t * 0.9) * 14;
+  ctx.save();
+  const searchGrad = ctx.createLinearGradient(hx - 12, hy + 5, hx - 74 + sweep, hy + 92);
+  searchGrad.addColorStop(0, 'rgba(225, 240, 255, 0.34)');
+  searchGrad.addColorStop(0.55, 'rgba(170, 205, 250, 0.13)');
+  searchGrad.addColorStop(1, 'rgba(130, 170, 225, 0)');
+  ctx.fillStyle = searchGrad;
+  ctx.beginPath();
+  ctx.moveTo(hx - 10, hy + 4);
+  ctx.lineTo(hx - 95 + sweep, hy + 102);
+  ctx.lineTo(hx - 54 + sweep, hy + 102);
+  ctx.closePath();
+  ctx.fill();
+
+  // Helicopter silhouette
+  ctx.translate(hx, hy);
+  ctx.rotate(-0.08 + Math.sin(S.t * 1.1) * 0.03);
+  fillPoly(ctx, [-14, 0, -9, -5, 4, -5, 11, -1, 25, -3, 27, -7, 29, -7, 27, -1, 10, 3, -8, 4], '#091022');
+  // Cockpit windshield highlight
+  fillPoly(ctx, [-12, 0, -9, -4, -3, -4, -4, 0], '#2c4673');
+  // Landing skids
+  strokePath(ctx, [-8, 4, -9, 7, 4, 7, 3, 4], 1.3, '#1e293b');
+  strokePath(ctx, [-11, 7, 7, 7], 1.4, '#334155');
+  // Main spinning rotor blur
+  const rotorW = 24 + Math.sin(S.t * 55) * 8;
+  rect(ctx, -2, -7.5, 2, 3, '#1e293b');
+  strokePath(ctx, [-rotorW, -7.5, rotorW, -7.5], 1.5, 'rgba(186, 214, 247, 0.72)');
+  // Searchlight bulb & red strobe
+  circle(ctx, -10, 4, 1.8, '#fef08a');
+  circle(ctx, 27, -7, 1.1, Math.sin(S.t * 8) > 0 ? '#ef4444' : '#450a0a');
+  ctx.restore();
 
   // Subtle drifting horizon fog behind mid city
   const fogX1 = ((S.t * 6) % 420) - 60;
   const fogX2 = ((S.t * 3.8 + 180) % 420) - 60;
-  ctx.fillStyle = 'rgba(130, 165, 210, 0.07)';
+  ctx.fillStyle = 'rgba(130, 175, 225, 0.08)';
   ctx.beginPath();
   ctx.ellipse(fogX1, GROUND_Y - 34, 85, 11, 0, 0, Math.PI * 2);
   ctx.ellipse(fogX2, GROUND_Y - 18, 95, 9, 0, 0, Math.PI * 2);
@@ -1012,128 +1315,184 @@ export function drawGame(
     const b = MID_BUILDINGS[i];
     const bx = b.x + midOffset;
     const by = GROUND_Y - b.h;
-    rect(ctx, bx, by, b.w, b.h, '#222945');
-    rect(ctx, bx, by, b.w, 2, '#333d62');
-    // Lit & dim window grid
-    for (let wy = by + 9; wy < GROUND_Y - 14; wy += 12) {
-      for (let wx = bx + 5; wx < bx + b.w - 7; wx += 9) {
+    rect(ctx, bx, by, b.w, b.h, '#1a2544');
+    rect(ctx, bx, by, b.w, 2.2, '#2d3f6e');
+    // Warm amber & dark window grid
+    for (let wy = by + 8; wy < GROUND_Y - 12; wy += 11) {
+      for (let wx = bx + 5; wx < bx + b.w - 7; wx += 8.5) {
         const isLit = ((wx + wy + b.litMask) | 0) % 3 === 0;
-        rect(ctx, wx, wy, 4.5, 6, isLit ? '#8e7f47' : '#181e33');
+        rect(ctx, wx, wy, 4.5, 6, isLit ? '#f5c542' : '#11192e');
       }
     }
   }
 
   // 4. Water + Animated Reflections
   const waterGrad = ctx.createLinearGradient(0, GROUND_Y + 30, 0, CANVAS_HEIGHT);
-  waterGrad.addColorStop(0, '#10344a');
-  waterGrad.addColorStop(0.45, '#123a52');
-  waterGrad.addColorStop(1, '#081b28');
+  waterGrad.addColorStop(0, '#0c2b40');
+  waterGrad.addColorStop(0.45, '#103752');
+  waterGrad.addColorStop(1, '#071724');
   ctx.fillStyle = waterGrad;
   ctx.fillRect(-6, GROUND_Y + 30, CANVAS_WIDTH + 12, CANVAS_HEIGHT - (GROUND_Y + 24));
 
   // Moon reflection shimmer column on water
-  for (let i = 0; i < 8; i++) {
-    const ry = 312 + i * 14;
-    const rw = Math.max(6, 28 - i * 2.3 + Math.sin(S.t * 3 + i) * 3);
-    const rx = 320 - rw / 2 + Math.sin(S.t * 2.2 + i * 0.9) * 3.5;
-    ctx.fillStyle = `rgba(225, 218, 175, ${0.22 - i * 0.02})`;
+  for (let i = 0; i < 4; i++) {
+    const ry = 306 + i * 7;
+    const rw = Math.max(8, 28 - i * 3 + Math.sin(S.t * 3 + i) * 3);
+    const rx = 306 - rw / 2 + Math.sin(S.t * 2.2 + i * 0.9) * 3.5;
+    ctx.fillStyle = `rgba(225, 232, 215, ${0.26 - i * 0.04})`;
     ctx.fillRect(rx, ry, rw, 2.2);
   }
 
   // Warm building window reflection on water
   if (S.f.length > 0) {
-    for (let i = 0; i < 5; i++) {
-      const rx = 14 + Math.sin(S.t * 2.6 + i) * 3;
-      ctx.fillStyle = `rgba(242, 207, 107, ${0.14 - i * 0.022})`;
-      ctx.fillRect(rx, 314 + i * 11, 18 - i * 2, 2);
+    for (let i = 0; i < 4; i++) {
+      const rx = 18 + Math.sin(S.t * 2.6 + i) * 3;
+      ctx.fillStyle = `rgba(251, 191, 36, ${0.18 - i * 0.03})`;
+      ctx.fillRect(rx, 306 + i * 7, 20 - i * 2, 2);
     }
   }
 
   // Animated water surface wave lines
-  for (let i = 0; i < 16; i++) {
+  for (let i = 0; i < 12; i++) {
     const wx = ((i * 57 + S.t * 14) % (CANVAS_WIDTH + 30)) - 20;
-    const wy = 306 + (i % 7) * 15;
-    rect(ctx, wx, wy, 20 + (i % 3) * 6, 1.8, 'rgba(65, 128, 165, 0.45)');
+    const wy = 304 + (i % 4) * 7.5;
+    rect(ctx, wx, wy, 20 + (i % 3) * 6, 1.8, 'rgba(85, 155, 205, 0.45)');
   }
 
   // Low shoreline fog ribbon
-  ctx.fillStyle = 'rgba(155, 190, 225, 0.05)';
+  ctx.fillStyle = 'rgba(155, 195, 235, 0.06)';
   ctx.fillRect(0, GROUND_Y + 25, CANVAS_WIDTH, 10);
 
-  // 5. Textured Bridge / Pier
-  // Support pilings with shaded edges and damp waterline bands
-  for (let i = 100; i < 360; i += 60) {
-    rect(ctx, i, GROUND_Y + 12, 10, 58, '#57432f');
-    rect(ctx, i + 7, GROUND_Y + 12, 3, 58, '#3f3021');
-    rect(ctx, i, GROUND_Y + 46, 10, 24, '#2a2420');
+  // 5. Stone-Brick Bridge & Guardrail
+  // Concrete/stone support piers
+  for (let i = 104; i < 360; i += 62) {
+    rect(ctx, i, GROUND_Y + 11, 14, 59, '#4c4640');
+    rect(ctx, i + 10, GROUND_Y + 11, 4, 59, '#34302b');
+    for (let py = GROUND_Y + 19; py < GROUND_Y + 62; py += 10) {
+      rect(ctx, i, py, 14, 1.2, '#282420');
+    }
+    rect(ctx, i, GROUND_Y + 46, 14, 24, 'rgba(12, 28, 42, 0.55)');
   }
-  // Wooden guard rail
-  strokePath(ctx, [90, GROUND_Y - 24, 360, GROUND_Y - 24], 2.2, '#9c8266');
-  strokePath(ctx, [90, GROUND_Y - 12, 360, GROUND_Y - 12], 1.2, '#6d5742');
-  for (let i = 100; i < 360; i += 26) {
-    strokePath(ctx, [i, GROUND_Y - 24, i, GROUND_Y], 2.4, '#8f7559');
+  // Light tan/steel double guardrail
+  strokePath(ctx, [90, GROUND_Y - 23, 360, GROUND_Y - 23], 2.2, '#b8a996');
+  strokePath(ctx, [90, GROUND_Y - 12, 360, GROUND_Y - 12], 1.4, '#877a6a');
+  for (let i = 98; i < 360; i += 24) {
+    strokePath(ctx, [i, GROUND_Y - 23, i, GROUND_Y], 2.5, '#a89a88');
   }
-  // Main bridge deck + plank texture + iron bolts
-  rect(ctx, 90, GROUND_Y, 270, 12, '#7a5f4a');
-  rect(ctx, 90, GROUND_Y, 270, 2.5, '#9d7d63');
-  rect(ctx, 90, GROUND_Y + 10, 270, 2.5, '#4b3727');
-  for (let px = 96; px < 360; px += 14) {
-    rect(ctx, px, GROUND_Y + 1, 1, 10, '#5a4332');
-    circle(ctx, px + 3, GROUND_Y + 5, 0.8, '#332922');
+  // Stone-brick bridge deck
+  rect(ctx, 90, GROUND_Y, 270, 12, '#69625a');
+  rect(ctx, 90, GROUND_Y, 270, 2.5, '#8f867c');
+  rect(ctx, 90, GROUND_Y + 9.5, 270, 2.5, '#403b36');
+  rect(ctx, 90, GROUND_Y + 5.5, 270, 1, '#47423d');
+  for (let px = 94; px < 360; px += 16) {
+    rect(ctx, px, GROUND_Y + 2, 1, 3.5, '#47423d');
+    rect(ctx, px + 8, GROUND_Y + 6, 1, 3.5, '#47423d');
   }
 
-  // 6. Detailed Building & Foundation with Cracks
-  rect(ctx, 0, GROUND_Y, 90, 70, '#46433f');
-  rect(ctx, 84, GROUND_Y, 6, 70, '#302e2b');
-  for (let fy = GROUND_Y + 10; fy < GROUND_Y + 65; fy += 14) {
-    rect(ctx, 0, fy, 90, 1.5, '#373430');
+  // 6. Detailed Stone Masonry Building & Foundation
+  rect(ctx, 0, GROUND_Y, 90, 70, '#4d4843');
+  rect(ctx, 84, GROUND_Y, 6, 70, '#332f2b');
+  for (let fy = GROUND_Y + 10; fy < GROUND_Y + 65; fy += 11) {
+    rect(ctx, 0, fy, 90, 1.4, '#2f2b27');
+    const stagger = (fy % 22 === 0 ? 0 : 8);
+    for (let fx2 = stagger; fx2 < 84; fx2 += 18) {
+      rect(ctx, fx2, fy - 10, 1.2, 10, '#2f2b27');
+    }
   }
+  // Lower foundation warm glowing window
+  ctx.fillStyle = 'rgba(251, 191, 36, 0.22)';
+  ctx.fillRect(10, GROUND_Y + 12, 30, 24);
+  rect(ctx, 13, GROUND_Y + 14, 24, 20, '#3f3831');
+  rect(ctx, 14.5, GROUND_Y + 15.5, 21, 17, '#fbbf24');
+  rect(ctx, 17, GROUND_Y + 17.5, 16, 13, '#fef08a');
+  rect(ctx, 24.2, GROUND_Y + 15.5, 1.6, 17, '#4d4134');
+  rect(ctx, 14.5, GROUND_Y + 23.2, 21, 1.6, '#4d4134');
 
   S.f.forEach((hp, i) => {
     const y = GROUND_Y - 42 * (i + 1);
-    // Wall base + side depth
-    rect(ctx, 0, y, 90, 42, '#8f877f');
-    rect(ctx, 84, y, 6, 42, '#756e66');
+    // Stone wall base + side depth
+    rect(ctx, 0, y, 90, 42, '#7d756c');
+    rect(ctx, 84, y, 6, 42, '#5c554e');
 
-    // Subtle mortar seams
-    rect(ctx, 0, y + 14, 58, 1, 'rgba(60,55,50,0.22)');
-    rect(ctx, 0, y + 28, 58, 1, 'rgba(60,55,50,0.22)');
+    // Stone masonry block grid
+    for (let row = 0; row < 4; row++) {
+      const my = y + row * 10.5;
+      rect(ctx, 0, my, 84, 1.1, 'rgba(42,38,34,0.42)');
+      const shift = row % 2 === 0 ? 0 : 9;
+      for (let mx = shift; mx < 84; mx += 18) {
+        rect(ctx, mx, my, 1.1, 10.5, 'rgba(42,38,34,0.35)');
+      }
+    }
 
-    // Cornice ledge + top highlight
-    rect(ctx, 0, y, 90, 4.5, '#57514b');
-    rect(ctx, 0, y, 90, 1.2, '#b2a9a0');
+    // Cornice ledge + bevel highlight
+    rect(ctx, 0, y, 92, 5, '#59524a');
+    rect(ctx, 0, y, 92, 1.5, '#a89f95');
+    rect(ctx, 0, y + 4.5, 92, 1, '#36312c');
 
-    // Warm glowing multi-pane window + ambient glow
-    ctx.fillStyle = 'rgba(242, 207, 107, 0.14)';
-    ctx.fillRect(8, y + 7, 30, 26);
-    rect(ctx, 11, y + 9, 24, 22, '#4a433d');
-    rect(ctx, 12, y + 10, 22, 20, '#f2cf6b');
-    rect(ctx, 22.5, y + 10, 1.5, 20, '#574c3e');
-    rect(ctx, 12, y + 19, 22, 1.5, '#574c3e');
+    // Warm glowing multi-pane window + ambient glow spill
+    ctx.fillStyle = 'rgba(251, 191, 36, 0.24)';
+    ctx.fillRect(6, y + 6, 34, 28);
+    rect(ctx, 11, y + 9, 24, 22, '#3d352e');
+    rect(ctx, 12, y + 10, 22, 20, '#f59e0b');
+    rect(ctx, 14, y + 12, 18, 16, '#fde047');
+    rect(ctx, 22.3, y + 10, 1.6, 20, '#4d4134');
+    rect(ctx, 12, y + 19.2, 22, 1.6, '#4d4134');
 
     // Recessed doorway / balcony opening
     rect(ctx, 56, y + 6, 34, 32, '#3a3735');
     rect(ctx, 58, y + 7, 32, 31, '#202028');
-    rect(ctx, 60, y + 9, 28, 29, '#16161d');
+    rect(ctx, 60, y + 9, 28, 29, '#14151e');
 
     // Progressive structural cracks & damage chipping
     if (hp < 75) {
-      strokePath(ctx, [42, y + 4, 37, y + 14, 45, y + 21, 39, y + 31], 1.8, '#3d3732');
+      strokePath(ctx, [42, y + 4, 37, y + 14, 45, y + 21, 39, y + 31], 1.8, '#36302b');
     }
     if (hp < 50) {
-      strokePath(ctx, [4, y + 9, 14, y + 13, 9, y + 26, 17, y + 32], 2, '#2d2824');
-      rect(ctx, 48, y + 11, 5, 3, '#635952');
+      strokePath(ctx, [4, y + 9, 14, y + 13, 9, y + 26, 17, y + 32], 2, '#292420');
+      rect(ctx, 48, y + 11, 5, 3, '#524942');
     }
     if (hp < 25) {
-      strokePath(ctx, [52, y + 4, 47, y + 15, 55, y + 24, 48, y + 38], 2.2, '#1f1b18');
-      strokePath(ctx, [2, y + 22, 12, y + 28, 22, y + 34], 1.8, '#1f1b18');
-      rect(ctx, 35, y + 24, 6, 3.5, '#504740');
+      strokePath(ctx, [52, y + 4, 47, y + 15, 55, y + 24, 48, y + 38], 2.2, '#1c1816');
+      strokePath(ctx, [2, y + 22, 12, y + 28, 22, y + 34], 1.8, '#1c1816');
+      rect(ctx, 35, y + 24, 6, 3.5, '#423a34');
     }
 
     // Floor HP bar
-    rect(ctx, 6, y + 34, 46, 5, '#1b1b1e');
-    rect(ctx, 6, y + 34, (46 * Math.max(hp, 0)) / 100, 5, hp > 40 ? '#5dca5a' : '#e24b4a');
+    rect(ctx, 6, y + 34, 46, 4.5, '#11131a');
+    rect(ctx, 6, y + 34, (46 * Math.max(hp, 0)) / 100, 4.5, hp > 40 ? '#22c55e' : '#ef4444');
   });
+
+  // 6a. Rooftop Stacked Sandbags & Glowing Lantern
+  if (S.f.length > 0) {
+    const topY = GROUND_Y - 42 * S.f.length;
+    // Sandbags stacked neatly on top parapet beside the soldier
+    const bags = [
+      [8, topY - 4, 15, 5],
+      [22, topY - 4, 15, 5],
+      [36, topY - 4, 15, 5],
+      [14, topY - 8.5, 14, 5],
+      [27, topY - 8.5, 15, 5],
+      [20, topY - 12.5, 13, 4.5],
+    ];
+    for (const [bx, by, bw, bh] of bags) {
+      rect(ctx, bx, by, bw, bh, '#8c785c');
+      rect(ctx, bx + 1, by, bw - 2, 1.6, '#b09a7a');
+      rect(ctx, bx, by + bh - 1.2, bw, 1.2, '#5c4d3a');
+    }
+    // Glowing warm lantern at rooftop/bridge corner
+    const lx = 94;
+    const ly = GROUND_Y - 9;
+    ctx.fillStyle = 'rgba(251, 191, 36, 0.28)';
+    ctx.beginPath();
+    ctx.arc(lx, ly, 15, 0, Math.PI * 2);
+    ctx.fill();
+    rect(ctx, lx - 3, ly - 5, 6, 8, '#292524');
+    rect(ctx, lx - 2, ly - 3.5, 4, 5.5, '#fbbf24');
+    rect(ctx, lx - 1, ly - 2.5, 2, 3.5, '#fef9c3');
+  }
+
+  // 6b. Waving Kurdistan Flag on top of the highest floor behind the soldier
+  drawKurdistanFlag(ctx, S);
 
   // Rubble debris from collapsed floors
   for (let i = 0; i < (5 - S.f.length) * 4; i++) {
@@ -1146,43 +1505,48 @@ export function drawGame(
     }
   }
 
-  // 7. Soldier with Breathing, Recoil, & Reload Animation
+  // 6c. Electricity Barrier at Building Base
+  if (isElectricityActive(S)) {
+    const pulse = 0.75 + Math.sin(S.t * 28) * 0.25;
+    // Generator coil at base of building
+    rect(ctx, 88, GROUND_Y - 34, 8, 34, '#263238');
+    rect(ctx, 89, GROUND_Y - 32, 6, 6, '#40c4ff');
+    circle(ctx, 92, GROUND_Y - 35, 4.5, '#00e5ff');
+    circle(ctx, 92, GROUND_Y - 35, 2.2, '#ffffff');
+    // Electric field glow & jagged arcs
+    ctx.fillStyle = `rgba(64, 196, 255, ${0.14 * pulse})`;
+    ctx.fillRect(88, GROUND_Y - 46, 36, 46);
+    for (let arc = 0; arc < 3; arc++) {
+      const ay = GROUND_Y - 10 - arc * 13;
+      const j1 = Math.sin(S.t * 45 + arc * 2.1) * 5;
+      const j2 = Math.cos(S.t * 38 + arc * 3.4) * 5;
+      strokePath(
+        ctx,
+        [92, GROUND_Y - 34 + arc * 7, 102, ay + j1, 112, ay - j2, 122, ay + j1 * 0.5],
+        2,
+        '#40c4ff',
+      );
+      strokePath(
+        ctx,
+        [92, GROUND_Y - 34 + arc * 7, 102, ay + j1, 112, ay - j2, 122, ay + j1 * 0.5],
+        0.9,
+        '#e0f7fa',
+      );
+    }
+    // Dual bar: timer (cyan) & remaining kills (gold)
+    rect(ctx, 86, GROUND_Y - 53, 36, 3.5, '#111');
+    rect(ctx, 86, GROUND_Y - 53, 36 * Math.max(0, S.elecTime / ELEC_DURATION), 3.5, '#40c4ff');
+    rect(ctx, 86, GROUND_Y - 48.5, 36, 3, '#111');
+    rect(ctx, 86, GROUND_Y - 48.5, 36 * Math.max(0, (ELEC_MAX_KILLS - S.elecKills) / ELEC_MAX_KILLS), 3, '#ffd740');
+  }
+
+  // 7. Kurdish Special-Forces Soldier with Green Beret, Kurdistan Flag Patch, Backpack, Vest & Weapon Aim
   const soldierX = getSoldierX(S);
   const soldierY = S.sy;
   const breath = run && !paused ? Math.sin(S.t * 4) * 0.7 : 0;
   const recoilPush = fx.recoil * 3.2;
 
-  // Legs & boots
-  rect(ctx, soldierX - 7, soldierY + 12, 5, 7, '#2c3524');
-  rect(ctx, soldierX + 2, soldierY + 12, 5, 7, '#242b1d');
-  // Torso + tactical vest
-  rect(ctx, soldierX - 7, soldierY - 6 + breath, 14, 18, '#4b6b3a');
-  rect(ctx, soldierX - 5, soldierY - 4 + breath, 10, 12, '#3a542d');
-  // Head
-  circle(ctx, soldierX, soldierY - 12 + breath, 7, '#e8b894');
-  circle(ctx, soldierX + 3.5, soldierY - 13 + breath, 1.1, '#261c16');
-  // Helmet + rim
-  rect(ctx, soldierX - 8, soldierY - 21 + breath, 16, 7, '#34502c');
-  rect(ctx, soldierX - 8, soldierY - 16 + breath, 16, 2, '#25391f');
-
-  // Weapon + Recoil + Animated Magazine on Reload
-  ctx.save();
-  ctx.translate(soldierX - Math.cos(ang) * recoilPush, soldierY + breath - Math.sin(ang) * recoilPush);
-  ctx.rotate(ang);
-  rect(ctx, -2, -2.5, 6, 5, '#3b2b20');
-  rect(ctx, 3, -3, 18, 5, '#111318');
-  rect(ctx, 5, -3.5, 12, 1.5, '#3b424d');
-  const magOffset = S.load > 0 ? Math.sin((S.load / getReloadTime(S)) * Math.PI) * 5 : 0;
-  rect(ctx, 6, 1 + magOffset, 4.5, S.load ? 4 : 8.5, '#1a1d22');
-  ctx.restore();
-
-  // Soldier HP & Reload bar
-  rect(ctx, soldierX - 20, soldierY - 30, 40, 4, '#111');
-  rect(ctx, soldierX - 20, soldierY - 30, (40 * S.hp) / 100, 4, '#40c4ff');
-  if (S.load > 0) {
-    rect(ctx, soldierX - 20, soldierY - 37, 40, 4, '#111');
-    rect(ctx, soldierX - 20, soldierY - 37, 40 * (1 - S.load / getReloadTime(S)), 4, '#ffd54f');
-  }
+  drawSoldierCharacter(ctx, S, soldierX, soldierY, ang, breath, recoilPush, getReloadTime(S));
 
   // 8. Shell Casings
   for (let i = 0; i < fx.casings.length; i++) {
@@ -1196,7 +1560,7 @@ export function drawGame(
 
   // 9. Zombies
   for (let i = 0; i < S.z.length; i++) {
-    drawZombie(ctx, S, S.z[i]);
+    drawZombieCharacter(ctx, S, S.z[i], GROUND_Y);
   }
 
   // 10. Fireballs with Soft Fire Glow
@@ -1212,21 +1576,22 @@ export function drawGame(
   }
 
   // 11. Bullets with crisp tracer tail
+  const curDm = activeWeapon(S).dm;
   for (let i = 0; i < S.b.length; i++) {
     const b = S.b[i];
-    const r = 2 + Math.min(S.dm, 6) * 0.4;
+    const r = 2 + Math.min(curDm, 6) * 0.4;
     if (!b.back) {
       strokePath(
         ctx,
         [b.x, b.y, b.x - b.vx * 0.018, b.y - b.vy * 0.018],
         Math.max(1.5, r * 0.9),
-        'rgba(255, 213, 79, 0.45)',
+        'rgba(255, 175, 45, 0.65)',
       );
     }
-    circle(ctx, b.x, b.y, r, b.back ? '#cfd8dc' : '#ffd54f');
+    circle(ctx, b.x, b.y, r, b.back ? '#cfd8dc' : '#fde047');
   }
 
-  // 12. Muzzle Flashes
+  // 12. Fiery Muzzle Flashes
   for (let i = 0; i < fx.flashes.length; i++) {
     const f = fx.flashes[i];
     const alpha = f.life / f.maxLife;
@@ -1234,14 +1599,14 @@ export function drawGame(
     ctx.translate(f.x, f.y);
     ctx.rotate(f.ang);
     ctx.globalAlpha = alpha;
-    // Soft warm glow
-    ctx.fillStyle = 'rgba(255, 190, 60, 0.38)';
+    // Fiery warm bloom
+    ctx.fillStyle = 'rgba(255, 130, 20, 0.48)';
     ctx.beginPath();
-    ctx.arc(4, 0, 13, 0, Math.PI * 2);
+    ctx.arc(5, 0, 15, 0, Math.PI * 2);
     ctx.fill();
-    // Sharp flash cone
-    fillPoly(ctx, [0, -3.5, 15, 0, 0, 3.5, 4, 0], '#fff3b0');
-    fillPoly(ctx, [0, -6, 6, -1, 0, 0, 6, 1, 0, 6, -2, 0], '#ffd54f');
+    // Outer orange spikes + hot yellow-white core
+    fillPoly(ctx, [0, -7, 8, -2, 20, 0, 8, 2, 0, 7, 3, 0], '#ff7b00');
+    fillPoly(ctx, [0, -3.5, 14, 0, 0, 3.5, 4, 0], '#fef08a');
     ctx.restore();
   }
 
@@ -1289,37 +1654,8 @@ export function drawGame(
 
   ctx.restore(); // End world shake transform
 
-  // 14. Canvas HUD Header & Ammo Strip (Preserved 100% identically)
-  drawText(ctx, 'شەوی زۆمبی', 180, 28, 20, '#ff6e60');
-  drawText(ctx, `شەپۆل: ${S.w}   پۆینت: ${S.pts}`, 180, 58, 14);
-  drawText(ctx, `ماوە: ${S.left + S.z.length + (S.boss ? 1 : 0)}   کوژراو: ${S.kills}`, 180, 78, 12);
-
-  rect(ctx, 95, 318, 170, 24, 'rgba(0,0,0,0.75)');
-  drawText(ctx, S.load ? 'پڕکردنەوە...' : `فیشەک: ${S.ammo} / ${getMagSize(S)}`, 180, 335, 14);
-
-  // 15. Overlays / Banners (Preserved 100% identically)
-  if (!run || paused) {
-    rect(ctx, 0, 110, CANVAS_WIDTH, 80, 'rgba(0,0,0,0.8)');
-    if (paused) {
-      drawText(ctx, 'یارییەکە وەستاوە', 180, 156, 20);
-    } else if (S.over) {
-      drawText(ctx, S.note, 180, 142, 20);
-      drawText(ctx, `شەپۆل: ${S.w}  کوژراو: ${S.kills}`, 180, 172, 16);
-    } else {
-      drawText(ctx, 'شەوی زۆمبی', 180, 145, 26, '#ff6e60');
-      drawText(ctx, 'پەنجەت دابگرە بۆ نیشانە و تەقە', 180, 175, 14);
-    }
-  } else if (S.brk > 0) {
-    drawText(ctx, `شەپۆلی ${S.w}${S.boss ? ' (بۆس!)' : ''}`, 210, 112, 22, '#ffd740');
-    drawText(
-      ctx,
-      S.w === 2 ? 'نوێ: باڵدار و بازدەر' : S.w === 3 ? 'نوێ: ئاگرفڕێدەر و قەڵغاندار' : 'ئامادەبە',
-      210,
-      138,
-      14,
-    );
-    drawText(ctx, String(Math.ceil(S.brk)), 210, 162, 18);
-  } else if (S.msg > 0) {
-    drawText(ctx, S.note, 210, 110, 18, '#ffd740');
+  // Soldier Wave-End Speech Bubble (overlays & HUD panels live in dedicated metallic UI frames)
+  if (run && !paused && S.quoteTime > 0 && S.quote) {
+    drawSoldierSpeechBubble(ctx, S.quote, soldierX, soldierY, S.f.length, S.quoteTime);
   }
 }

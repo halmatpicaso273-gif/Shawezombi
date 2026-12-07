@@ -1,6 +1,7 @@
 let audioCtx: AudioContext | null = null;
 let masterGain: GainNode | null = null;
 let noiseBuffer: AudioBuffer | null = null;
+let currentVoiceSource: AudioBufferSourceNode | null = null;
 let isMuted = false;
 
 export function initAudio(muted: boolean): void {
@@ -30,6 +31,52 @@ export function setAudioMuted(muted: boolean): void {
   isMuted = muted;
   if (masterGain) {
     masterGain.gain.value = muted ? 0 : 1;
+  }
+  if (muted) {
+    stopActiveVoice();
+  }
+}
+
+export function stopActiveVoice(): void {
+  if (currentVoiceSource) {
+    try {
+      currentVoiceSource.stop();
+      currentVoiceSource.disconnect();
+    } catch {
+      // Ignore already stopped source
+    }
+    currentVoiceSource = null;
+  }
+}
+
+export async function playVoiceWav(wavBytes: ArrayBuffer): Promise<boolean> {
+  if (isMuted) return true;
+  if (!audioCtx || !masterGain) {
+    return false;
+  }
+  try {
+    if (audioCtx.state === 'suspended') {
+      await audioCtx.resume();
+    }
+    const decoded = await audioCtx.decodeAudioData(wavBytes.slice(0));
+    if (isMuted || !audioCtx || !masterGain) return true;
+    stopActiveVoice();
+    const src = audioCtx.createBufferSource();
+    const voiceGain = audioCtx.createGain();
+    voiceGain.gain.value = 1.25;
+    src.buffer = decoded;
+    src.connect(voiceGain);
+    voiceGain.connect(masterGain);
+    src.onended = () => {
+      if (currentVoiceSource === src) {
+        currentVoiceSource = null;
+      }
+    };
+    currentVoiceSource = src;
+    src.start();
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -158,5 +205,17 @@ export const snd = {
   headshot() {
     playTone('triangle', 880, 1320, 0.2, 0.11);
     playTone('sine', 1320, 1760, 0.14, 0.14, 0.04);
+  },
+  shotgun() {
+    playNoise(1400, 0.55, 0.22);
+    playTone('sawtooth', 140, 38, 0.28, 0.18);
+  },
+  ak47() {
+    playNoise(3200, 0.34, 0.09);
+    playTone('square', 220, 70, 0.18, 0.07);
+  },
+  zap() {
+    playTone('sawtooth', 950, 320, 0.16, 0.09);
+    playNoise(4200, 0.18, 0.07);
   },
 };
